@@ -1,0 +1,49 @@
+name: Export annual-table images
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: upload-batches-20261223
+      - name: Package JPG files into batches
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, ZIP_STORED
+
+          root = Path("الجداول السنوية")
+          files = sorted(
+              p for p in root.rglob("*")
+              if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg"}
+          )
+          if not files:
+              raise SystemExit("No JPG/JPEG files found in الجداول السنوية")
+
+          out = Path("image-export")
+          out.mkdir(exist_ok=True)
+          batch_size = 20
+          for start in range(0, len(files), batch_size):
+              batch = files[start:start + batch_size]
+              target = out / f"images-{start // batch_size + 1:02d}.zip"
+              with ZipFile(target, "w", compression=ZIP_STORED) as archive:
+                  for path in batch:
+                      archive.write(path, arcname=path.name)
+              print(f"{target}: {len(batch)} images")
+          print(f"TOTAL_IMAGES={len(files)}")
+          print(f"TOTAL_BATCHES={(len(files) + batch_size - 1) // batch_size}")
+          PY
+      - name: Upload ZIP batches
+        uses: actions/upload-artifact@v4
+        with:
+          name: annual-table-jpg-batches
+          path: image-export/*.zip
+          if-no-files-found: error
+          retention-days: 3
