@@ -1,4 +1,4 @@
-name: Process annual-table images
+name: Process annual-table images in parallel
 on:
   push:
     branches:
@@ -8,8 +8,13 @@ permissions:
   contents: read
   actions: write
 jobs:
-  package:
+  ocr:
+    name: OCR shard ${{ matrix.shard }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -19,51 +24,40 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y tesseract-ocr tesseract-ocr-ara tesseract-ocr-eng
-      - name: OCR JPG files and create small batches
+      - name: OCR assigned image shard
+        env:
+          SHARD: ${{ matrix.shard }}
         shell: bash
         run: |
           python - <<'PY'
           from pathlib import Path
           from hashlib import sha256
-          from zipfile import ZipFile, ZIP_DEFLATED
-          import subprocess, json
-
+          import subprocess, json, os
           root = Path("الجداول السنوية")
           files = sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg"})
-          if not files:
-              raise SystemExit("No JPG/JPEG files found")
-          out = Path("image-export")
-          out.mkdir(exist_ok=True)
+          shard = int(os.environ["SHARD"])
+          assigned = files[shard::12]
           seen = {}
           rows = []
-          for i, path in enumerate(files, 1):
+          for n, path in enumerate(assigned, 1):
               digest = sha256(path.read_bytes()).hexdigest()
               if digest in seen:
                   rows.append({"file": str(path), "duplicate_of": seen[digest], "sha256": digest, "text": ""})
                   continue
               seen[digest] = str(path)
               proc = subprocess.run(["tesseract", str(path), "stdout", "-l", "ara+eng", "--psm", "6"], capture_output=True, text=True)
-              rows.append({"file": str(path), "sha256": digest, "text": proc.stdout.strip(), "ocr_error": proc.stderr[-500:] if proc.returncode else ""})
-              print(f"OCR {i}/{len(files)}: {path}")
-          # Split extracted OCR records into small text ZIPs, 100 images maximum each.
-          for start in range(0, len(rows), 100):
-              batch = rows[start:start+100]
-              target = out / f"ocr-{start//100+1:03d}.json"
-              target.write_text(json.dumps(batch, ensure_ascii=False, indent=2), encoding="utf-8")
-          summary = {
-              "total_files": len(files),
-              "unique_images": len(seen),
-              "duplicate_files": len(files)-len(seen),
-              "ocr_batches": (len(rows)+99)//100,
-              "note": "OCR text only; original images unchanged."
-          }
-          (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-          print(json.dumps(summary, ensure_ascii=False))
+              rows.append({"file": str(path), "sha256": digest, "text": proc.stdout.strip(), "ocr_error": proc.stderr[-300:] if proc.returncode else ""})
+              if n % 10 == 0:
+                  print(f"SHARD {shard}: processed {n}/{len(assigned)}")
+          out = Path("image-export")
+          out.mkdir(exist_ok=True)
+          (out / f"ocr-shard-{shard:02d}.json").write_text(json.dumps({"shard": shard, "total_repo_images": len(files), "assigned_images": len(assigned), "unique_images": len(seen), "records": rows}, ensure_ascii=False), encoding="utf-8")
+          print(f"SHARD_DONE={shard} ASSIGNED={len(assigned)} UNIQUE={len(seen)}")
           PY
-      - name: Upload OCR results
+      - name: Upload this shard's OCR output
         uses: actions/upload-artifact@v4
         with:
-          name: annual-table-ocr-results
-          path: image-export/*.json
+          name: annual-table-ocr-shard-${{ matrix.shard }}
+          path: image-export/ocr-shard-*.json
           if-no-files-found: error
           retention-days: 7
