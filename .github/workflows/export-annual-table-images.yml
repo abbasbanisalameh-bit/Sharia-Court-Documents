@@ -1,5 +1,8 @@
 name: Export annual-table images
 on:
+  push:
+    branches:
+      - upload-batches-20261223
   workflow_dispatch:
 permissions:
   contents: read
