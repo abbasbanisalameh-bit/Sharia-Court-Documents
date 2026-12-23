@@ -1,4 +1,4 @@
-name: Export annual-table images
+name: Process annual-table images
 on:
   push:
     branches:
@@ -15,38 +15,55 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: upload-batches-20261223
-      - name: Package JPG files into batches
+      - name: Install OCR engine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-ara tesseract-ocr-eng
+      - name: OCR JPG files and create small batches
         shell: bash
         run: |
           python - <<'PY'
           from pathlib import Path
-          from zipfile import ZipFile, ZIP_STORED
+          from hashlib import sha256
+          from zipfile import ZipFile, ZIP_DEFLATED
+          import subprocess, json
 
           root = Path("الجداول السنوية")
-          files = sorted(
-              p for p in root.rglob("*")
-              if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg"}
-          )
+          files = sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg"})
           if not files:
-              raise SystemExit("No JPG/JPEG files found in الجداول السنوية")
-
+              raise SystemExit("No JPG/JPEG files found")
           out = Path("image-export")
           out.mkdir(exist_ok=True)
-          batch_size = 20
-          for start in range(0, len(files), batch_size):
-              batch = files[start:start + batch_size]
-              target = out / f"images-{start // batch_size + 1:02d}.zip"
-              with ZipFile(target, "w", compression=ZIP_STORED) as archive:
-                  for path in batch:
-                      archive.write(path, arcname=path.name)
-              print(f"{target}: {len(batch)} images")
-          print(f"TOTAL_IMAGES={len(files)}")
-          print(f"TOTAL_BATCHES={(len(files) + batch_size - 1) // batch_size}")
+          seen = {}
+          rows = []
+          for i, path in enumerate(files, 1):
+              digest = sha256(path.read_bytes()).hexdigest()
+              if digest in seen:
+                  rows.append({"file": str(path), "duplicate_of": seen[digest], "sha256": digest, "text": ""})
+                  continue
+              seen[digest] = str(path)
+              proc = subprocess.run(["tesseract", str(path), "stdout", "-l", "ara+eng", "--psm", "6"], capture_output=True, text=True)
+              rows.append({"file": str(path), "sha256": digest, "text": proc.stdout.strip(), "ocr_error": proc.stderr[-500:] if proc.returncode else ""})
+              print(f"OCR {i}/{len(files)}: {path}")
+          # Split extracted OCR records into small text ZIPs, 100 images maximum each.
+          for start in range(0, len(rows), 100):
+              batch = rows[start:start+100]
+              target = out / f"ocr-{start//100+1:03d}.json"
+              target.write_text(json.dumps(batch, ensure_ascii=False, indent=2), encoding="utf-8")
+          summary = {
+              "total_files": len(files),
+              "unique_images": len(seen),
+              "duplicate_files": len(files)-len(seen),
+              "ocr_batches": (len(rows)+99)//100,
+              "note": "OCR text only; original images unchanged."
+          }
+          (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(json.dumps(summary, ensure_ascii=False))
           PY
-      - name: Upload ZIP batches
+      - name: Upload OCR results
         uses: actions/upload-artifact@v4
         with:
-          name: annual-table-jpg-batches
-          path: image-export/*.zip
+          name: annual-table-ocr-results
+          path: image-export/*.json
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
