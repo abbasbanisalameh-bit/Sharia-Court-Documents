@@ -1,0 +1,62 @@
+name: Build visual previews of annual-table images
+on:
+  push:
+    branches:
+      - upload-batches-20261223
+    paths:
+      - '.github/workflows/visual-previews.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  previews:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: upload-batches-20261223
+      - name: Install image tools
+        run: python -m pip install pillow
+      - name: Create readable previews and contact sheets
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from PIL import Image, ImageOps, ImageDraw
+          import json, math
+          root = Path("الجداول السنوية")
+          files = sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png"})
+          out = Path("visual-previews")
+          out.mkdir(exist_ok=True)
+          manifest = []
+          thumbs = []
+          for i, p in enumerate(files):
+              try:
+                  im = Image.open(p).convert("RGB")
+                  im.thumbnail((1500, 1500))
+                  im.save(out / f"{i:03d}.jpg", quality=88, optimize=True)
+                  manifest.append({"index": i, "file": str(p), "size": Image.open(p).size})
+                  # Contact sheets are for navigation only, not fine text reading.
+                  tile = im.copy()
+                  tile.thumbnail((360, 360))
+                  canvas = Image.new("RGB", (380, 410), "white")
+                  canvas.paste(tile, ((380-tile.width)//2, 10))
+                  d = ImageDraw.Draw(canvas)
+                  d.text((8, 380), f"{i:03d} {p.name[:42]}", fill="black")
+                  thumbs.append(canvas)
+              except Exception as e:
+                  manifest.append({"index": i, "file": str(p), "error": str(e)})
+          (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+          for start in range(0, len(thumbs), 20):
+              batch = thumbs[start:start+20]
+              sheet = Image.new("RGB", (380*4, 410*5), "#dddddd")
+              for j, tile in enumerate(batch):
+                  sheet.paste(tile, ((j%4)*380, (j//4)*410))
+              sheet.save(out / f"contact-{start//20:02d}.jpg", quality=85)
+          print(f"PREVIEWS_CREATED={len(manifest)} CONTACT_SHEETS={math.ceil(len(thumbs)/20)}")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: annual-table-visual-previews
+          path: visual-previews/
+          if-no-files-found: error
+          retention-days: 7
